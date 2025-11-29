@@ -1,0 +1,10 @@
+# Core libraries for data handling and ML
+pandas
+numpy
+scikit-learn
+
+# For network packet capture
+scapy
+
+# For the real-time dashboard
+streamlit

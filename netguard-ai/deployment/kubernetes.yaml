@@ -1,0 +1,466 @@
+# NetGuard AI - Kubernetes Deployment
+# Production-ready Kubernetes configuration
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: netguard-ai
+  labels:
+    name: netguard-ai
+
+---
+# ConfigMap for application configuration
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: netguard-config
+  namespace: netguard-ai
+data:
+  DATABASE_URL: "postgresql://netguard:password@postgres:5432/netguard"
+  REDIS_URL: "redis://redis:6379"
+  ENVIRONMENT: "production"
+  LOG_LEVEL: "INFO"
+
+---
+# Secret for sensitive configuration
+apiVersion: v1
+kind: Secret
+metadata:
+  name: netguard-secrets
+  namespace: netguard-ai
+type: Opaque
+data:
+  postgres-password: cGFzc3dvcmQ=  # base64 encoded "password"
+  redis-password: ""
+  api-key: ""
+
+---
+# Persistent Volume Claim for data storage
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: netguard-data-pvc
+  namespace: netguard-ai
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+  storageClassName: fast-ssd
+
+---
+# PostgreSQL Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: netguard-ai
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      containers:
+      - name: postgres
+        image: postgres:15-alpine
+        ports:
+        - containerPort: 5432
+        env:
+        - name: POSTGRES_DB
+          value: "netguard"
+        - name: POSTGRES_USER
+          value: "netguard"
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: netguard-secrets
+              key: postgres-password
+        volumeMounts:
+        - name: postgres-storage
+          mountPath: /var/lib/postgresql/data
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "250m"
+          limits:
+            memory: "512Mi"
+            cpu: "500m"
+      volumes:
+      - name: postgres-storage
+        persistentVolumeClaim:
+          claimName: netguard-data-pvc
+
+---
+# PostgreSQL Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: netguard-ai
+spec:
+  selector:
+    app: postgres
+  ports:
+    - port: 5432
+      targetPort: 5432
+  type: ClusterIP
+
+---
+# Redis Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis
+  namespace: netguard-ai
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redis
+  template:
+    metadata:
+      labels:
+        app: redis
+    spec:
+      containers:
+      - name: redis
+        image: redis:7-alpine
+        ports:
+        - containerPort: 6379
+        command: ["redis-server", "--appendonly", "yes"]
+        resources:
+          requests:
+            memory: "128Mi"
+            cpu: "100m"
+          limits:
+            memory: "256Mi"
+            cpu: "200m"
+
+---
+# Redis Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  namespace: netguard-ai
+spec:
+  selector:
+    app: redis
+  ports:
+    - port: 6379
+      targetPort: 6379
+  type: ClusterIP
+
+---
+# NetGuard AI API Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: netguard-api
+  namespace: netguard-ai
+  labels:
+    app: netguard-api
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: netguard-api
+  template:
+    metadata:
+      labels:
+        app: netguard-api
+    spec:
+      serviceAccountName: netguard-service-account
+      containers:
+      - name: netguard-api
+        image: netguard/api:latest
+        ports:
+        - containerPort: 8000
+        env:
+        - name: DATABASE_URL
+          valueFrom:
+            configMapKeyRef:
+              name: netguard-config
+              key: DATABASE_URL
+        - name: REDIS_URL
+          valueFrom:
+            configMapKeyRef:
+              name: netguard-config
+              key: REDIS_URL
+        - name: ENVIRONMENT
+          valueFrom:
+            configMapKeyRef:
+              name: netguard-config
+              key: ENVIRONMENT
+        livenessProbe:
+          httpGet:
+            path: /api/v1/health
+            port: 8000
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /api/v1/health
+            port: 8000
+          initialDelaySeconds: 5
+          periodSeconds: 5
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "500m"
+          limits:
+            memory: "1Gi"
+            cpu: "1000m"
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 1000
+          capabilities:
+            add:
+              - NET_ADMIN
+              - NET_RAW
+        volumeMounts:
+        - name: data-volume
+          mountPath: /app/data
+        - name: models-volume
+          mountPath: /app/models
+        - name: tmp-volume
+          mountPath: /tmp
+      volumes:
+      - name: data-volume
+        persistentVolumeClaim:
+          claimName: netguard-data-pvc
+      - name: models-volume
+        configMap:
+          name: ml-models
+      - name: tmp-volume
+        emptyDir: {}
+
+---
+# Service Account for NetGuard API
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: netguard-service-account
+  namespace: netguard-ai
+
+---
+# ClusterRole for network monitoring
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: netguard-network-monitor
+rules:
+- apiGroups: [""]
+  resources: ["nodes", "nodes/proxy", "services", "endpoints", "pods"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["networking.k8s.io"]
+  resources: ["networkpolicies"]
+  verbs: ["get", "list", "watch", "create", "update", "patch"]
+
+---
+# ClusterRoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: netguard-network-monitor-binding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: netguard-network-monitor
+subjects:
+- kind: ServiceAccount
+  name: netguard-service-account
+  namespace: netguard-ai
+
+---
+# NetGuard API Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: netguard-api-service
+  namespace: netguard-ai
+  labels:
+    app: netguard-api
+spec:
+  selector:
+    app: netguard-api
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8000
+    - name: websocket
+      port: 8080
+      targetPort: 8000
+  type: LoadBalancer
+
+---
+# Horizontal Pod Autoscaler
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: netguard-api-hpa
+  namespace: netguard-ai
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: netguard-api
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
+  - type: Resource
+    resource:
+      name: memory
+      target:
+        type: Utilization
+        averageUtilization: 80
+
+---
+# Network Policy for security
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: netguard-network-policy
+  namespace: netguard-ai
+spec:
+  podSelector:
+    matchLabels:
+      app: netguard-api
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: kube-system
+    - namespaceSelector:
+        matchLabels:
+          name: ingress-nginx
+    ports:
+    - protocol: TCP
+      port: 8000
+  egress:
+  - to:
+    - namespaceSelector: {}
+  - to: []
+    ports:
+    - protocol: TCP
+      port: 53
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 443
+    - protocol: TCP
+      port: 80
+
+---
+# Ingress for external access
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: netguard-ingress
+  namespace: netguard-ai
+  annotations:
+    kubernetes.io/ingress.class: "nginx"
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+    nginx.ingress.kubernetes.io/rate-limit: "100"
+    nginx.ingress.kubernetes.io/rate-limit-window: "1m"
+spec:
+  tls:
+  - hosts:
+    - netguard.your-domain.com
+    secretName: netguard-tls
+  rules:
+  - host: netguard.your-domain.com
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: netguard-api-service
+            port:
+              number: 80
+
+---
+# Prometheus ServiceMonitor for monitoring
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: netguard-metrics
+  namespace: netguard-ai
+  labels:
+    app: netguard-api
+spec:
+  selector:
+    matchLabels:
+      app: netguard-api
+  endpoints:
+  - port: http
+    path: /metrics
+    interval: 30s
+
+---
+# CronJob for model retraining
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: netguard-model-retrain
+  namespace: netguard-ai
+spec:
+  schedule: "0 2 * * 0"  # Weekly on Sunday at 2 AM
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+          - name: model-trainer
+            image: netguard/api:latest
+            command: ["python", "-m", "ml_pipeline.train_models"]
+            env:
+            - name: DATABASE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: netguard-config
+                  key: DATABASE_URL
+            volumeMounts:
+            - name: data-volume
+              mountPath: /app/data
+            - name: models-volume
+              mountPath: /app/models
+          volumes:
+          - name: data-volume
+            persistentVolumeClaim:
+              claimName: netguard-data-pvc
+          - name: models-volume
+            configMap:
+              name: ml-models
+          restartPolicy: OnFailure
+
+---
+# PodDisruptionBudget for high availability
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: netguard-api-pdb
+  namespace: netguard-ai
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app: netguard-api

@@ -1,0 +1,224 @@
+# NetGuard AI - Docker Compose Configuration
+# Complete development and deployment environment
+
+version: '3.8'
+
+services:
+  # Main NetGuard AI API
+  netguard-api:
+    build:
+      context: .
+      target: production
+    container_name: netguard-api
+    ports:
+      - "8000:8000"
+    environment:
+      - ENVIRONMENT=production
+      - DATABASE_URL=sqlite:///data/netguard.db
+      - REDIS_URL=redis://redis:6379
+      - POSTGRES_URL=postgresql://netguard:password@postgres:5432/netguard
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+      - ./models:/app/models
+      - ./processed:/app/processed
+    depends_on:
+      - redis
+      - postgres
+    networks:
+      - netguard-network
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    privileged: true
+
+  # Frontend Dashboard (React/Next.js - placeholder for now)
+  netguard-frontend:
+    image: nginx:alpine
+    container_name: netguard-frontend
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./frontend/dist:/usr/share/nginx/html
+      - ./deployment/nginx.conf:/etc/nginx/nginx.conf
+    depends_on:
+      - netguard-api
+    networks:
+      - netguard-network
+    restart: unless-stopped
+
+  # Redis for caching and real-time data
+  redis:
+    image: redis:7-alpine
+    container_name: netguard-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    command: redis-server --appendonly yes
+    networks:
+      - netguard-network
+    restart: unless-stopped
+
+  # PostgreSQL for persistent data storage
+  postgres:
+    image: postgres:15-alpine
+    container_name: netguard-postgres
+    ports:
+      - "5432:5432"
+    environment:
+      - POSTGRES_DB=netguard
+      - POSTGRES_USER=netguard
+      - POSTGRES_PASSWORD=password
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./database/init.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - netguard-network
+    restart: unless-stopped
+
+  # InfluxDB for time-series data
+  influxdb:
+    image: influxdb:2.7-alpine
+    container_name: netguard-influxdb
+    ports:
+      - "8086:8086"
+    environment:
+      - DOCKER_INFLUXDB_INIT_MODE=setup
+      - DOCKER_INFLUXDB_INIT_USERNAME=netguard
+      - DOCKER_INFLUXDB_INIT_PASSWORD=password
+      - DOCKER_INFLUXDB_INIT_ORG=netguard
+      - DOCKER_INFLUXDB_INIT_BUCKET=metrics
+    volumes:
+      - influxdb-data:/var/lib/influxdb2
+    networks:
+      - netguard-network
+    restart: unless-stopped
+
+  # Grafana for visualization
+  grafana:
+    image: grafana/grafana:10.2.0
+    container_name: netguard-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./deployment/grafana/dashboards:/etc/grafana/provisioning/dashboards
+      - ./deployment/grafana/datasources:/etc/grafana/provisioning/datasources
+    depends_on:
+      - influxdb
+    networks:
+      - netguard-network
+    restart: unless-stopped
+
+  # Prometheus for metrics collection
+  prometheus:
+    image: prom/prometheus:v2.47.0
+    container_name: netguard-prometheus
+    ports:
+      - "9090:9090"
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/etc/prometheus/console_libraries'
+      - '--web.console.templates=/etc/prometheus/consoles'
+    volumes:
+      - ./deployment/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus-data:/prometheus
+    networks:
+      - netguard-network
+    restart: unless-stopped
+
+  # Elasticsearch for log analysis
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.11.0
+    container_name: netguard-elasticsearch
+    ports:
+      - "9200:9200"
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+    volumes:
+      - elasticsearch-data:/usr/share/elasticsearch/data
+    networks:
+      - netguard-network
+    restart: unless-stopped
+
+  # Kibana for log visualization
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.11.0
+    container_name: netguard-kibana
+    ports:
+      - "5601:5601"
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+    depends_on:
+      - elasticsearch
+    networks:
+      - netguard-network
+    restart: unless-stopped
+
+  # ML Training Pipeline (periodic)
+  ml-trainer:
+    build:
+      context: .
+      target: development
+    container_name: netguard-ml-trainer
+    environment:
+      - ENVIRONMENT=production
+      - DATABASE_URL=sqlite:///data/netguard.db
+    volumes:
+      - ./data:/app/data
+      - ./models:/app/models
+      - ./processed:/app/processed
+    command: python -m ml_pipeline.train_models
+    depends_on:
+      - netguard-api
+    networks:
+      - netguard-network
+    restart: "no"
+
+  # Threat Intelligence Update Service
+  threat-intel-updater:
+    build:
+      context: .
+      target: production
+    container_name: netguard-threat-intel
+    environment:
+      - ENVIRONMENT=production
+      - DATABASE_URL=sqlite:///data/netguard.db
+    volumes:
+      - ./data:/app/data
+    command: python -m api.threat_intel.update_feeds
+    depends_on:
+      - netguard-api
+    networks:
+      - netguard-network
+    restart: unless-stopped
+
+networks:
+  netguard-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
+
+volumes:
+  redis-data:
+    driver: local
+  postgres-data:
+    driver: local
+  influxdb-data:
+    driver: local
+  grafana-data:
+    driver: local
+  prometheus-data:
+    driver: local
+  elasticsearch-data:
+    driver: local
