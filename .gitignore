@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+ENV/
+*.egg-info/
+dist/
+build/
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Logs and databases
+*.log
+*.db
+*.sqlite
+logs/
+
+# Large dataset files
+data/UNSW-NB15_1.csv
+data/UNSW-NB15_2.csv
+data/UNSW-NB15_3.csv
+data/UNSW-NB15_4.csv
+data/*.csv
+
+# Models (too large)
+models/*.joblib
+
+# Environment
+.env
